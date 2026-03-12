@@ -1,0 +1,61 @@
+### Task Management API - HTTP Requests
+
+@baseUrl = http://localhost:5000
+@contentType = application/json
+
+### Health Check
+GET {{baseUrl}}/health
+
+### Get All Tasks
+GET {{baseUrl}}/api/tasks
+
+### Create Bug Report - Low Severity
+POST {{baseUrl}}/api/tasks/bug
+Content-Type: {{contentType}}
+
+{
+  "title": "Minor UI alignment issue",
+  "severityLevel": "Low"
+}
+
+### Create Bug Report - High Severity
+POST {{baseUrl}}/api/tasks/bug
+Content-Type: {{contentType}}
+
+{
+  "title": "Critical login failure",
+  "severityLevel": "High"
+}
+
+### Create Bug Report - Critical Severity
+POST {{baseUrl}}/api/tasks/bug
+Content-Type: {{contentType}}
+
+{
+  "title": "Data loss on save",
+  "severityLevel": "Critical"
+}
+
+### Create Feature Request - Small
+POST {{baseUrl}}/api/tasks/feature
+Content-Type: {{contentType}}
+
+{
+  "title": "Add dark mode support",
+  "estimatedHours": 8.5
+}
+
+### Create Feature Request - Large
+POST {{baseUrl}}/api/tasks/feature
+Content-Type: {{contentType}}
+
+{
+  "title": "Implement user authentication",
+  "estimatedHours": 40.0
+}
+
+### Complete Task (replace {id} with actual task ID from previous responses)
+PUT {{baseUrl}}/api/tasks/00000000-0000-0000-0000-000000000000/complete
+
+### Test Swagger UI
+GET {{baseUrl}}/swagger
