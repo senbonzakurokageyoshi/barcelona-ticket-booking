@@ -1,26 +1,170 @@
-version: '3.8'
+version: "3.9"
 
+# ── Shared environment fragments ──────────────────────────────────────────────
+x-jwt-env: &jwt-env
+  JwtSettings__Secret: ${JWT_SECRET:-super-secret-key-change-in-production-min-32-chars!!}
+  JwtSettings__Issuer: IdentityService
+  JwtSettings__Audience: TicketBookingSystem
+  JwtSettings__ExpiryMinutes: "60"
+
+x-rabbitmq-env: &rabbitmq-env
+  RabbitMQ__Host: rabbitmq
+  RabbitMQ__Username: ${RABBITMQ_USER:-guest}
+  RabbitMQ__Password: ${RABBITMQ_PASS:-guest}
+
+# ─────────────────────────────────────────────────────────────────────────────
 services:
-  taskmanagement-api:
+
+  # ── Infrastructure ──────────────────────────────────────────────────────────
+
+  postgres-identity:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: identity_db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - postgres-identity-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d identity_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  postgres-catalog:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: catalog_db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - postgres-catalog-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d catalog_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  postgres-booking:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: booking_db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - postgres-booking-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d booking_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-guest}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "15672:15672"   # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # ── Application Services ─────────────────────────────────────────────────────
+
+  identity-service:
     build:
       context: .
-      dockerfile: Dockerfile
-    container_name: taskmanagement-api
-    ports:
-      - "5000:8080"
+      dockerfile: src/IdentityService/Dockerfile
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
-      - ASPNETCORE_URLS=http://+:8080
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-    restart: unless-stopped
-    networks:
-      - taskmanagement-network
+      <<: *jwt-env
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__IdentityDb: "Host=postgres-identity;Port=5432;Database=identity_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}"
+    ports:
+      - "5001:8080"
+    depends_on:
+      postgres-identity:
+        condition: service_healthy
 
-networks:
-  taskmanagement-network:
-    driver: bridge
+  catalog-service:
+    build:
+      context: .
+      dockerfile: src/CatalogService/Dockerfile
+    environment:
+      <<: [*jwt-env, *rabbitmq-env]
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__CatalogDb: "Host=postgres-catalog;Port=5432;Database=catalog_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}"
+      ConnectionStrings__Redis: "redis:6379"
+    ports:
+      - "5002:8080"
+    depends_on:
+      postgres-catalog:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  booking-service:
+    build:
+      context: .
+      dockerfile: src/BookingService/Dockerfile
+    environment:
+      <<: [*jwt-env, *rabbitmq-env]
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__BookingDb: "Host=postgres-booking;Port=5432;Database=booking_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}"
+    ports:
+      - "5003:8080"
+    depends_on:
+      postgres-booking:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: src/ApiGateway/Dockerfile
+    environment:
+      <<: *jwt-env
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ReverseProxy__Clusters__identity-cluster__Destinations__identity-destination__Address: http://identity-service:8080
+      ReverseProxy__Clusters__catalog-cluster__Destinations__catalog-destination__Address: http://catalog-service:8080
+      ReverseProxy__Clusters__booking-cluster__Destinations__booking-destination__Address: http://booking-service:8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      - identity-service
+      - catalog-service
+      - booking-service
+
+# ── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  postgres-identity-data:
+  postgres-catalog-data:
+  postgres-booking-data:
+  redis-data:
+  rabbitmq-data:
